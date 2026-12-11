@@ -283,8 +283,9 @@ export default class Pulse extends View {
       .children(rows);
 
     const alerts = w.preferences.alerts;
-    const alertBlock = alerts.length ? v_flex().flex_none().px(12).py(8).gap(4).border_t(1).border_color(t.border)
+    const alertBlock = v_flex().flex_none().px(12).py(8).gap(4).border_t(1).border_color(t.border)
       .child(div().text_size(10.5).text_color(t.dim).child(`Alerts · ${alerts.length}`))
+      .when(!alerts.length, (el) => el.child(div().text_size(11).text_color(t.dim).child("None yet. Type AAPL > 250 or BTC/USDT ± 3% above.")))
       .children(alerts.map((a) => h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11.5)
           .text_color(a.fired === null ? t.foreground : t.dim).child(`${a.symbol} ${formatAlert(a)}`))
@@ -295,7 +296,7 @@ export default class Pulse extends View {
             .child(`fired ${formatTime(a.fired)} · re-arm`))
         .child(div().id(`pulse-alert-remove-${a.id}`).flex_none().w(14).text_right().text_color(t.dim).cursor_pointer()
           .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.act(cx, () => this.watch.removeAlert(a.id)))
-          .child("×")))) : null;
+          .child("×"))));
 
     const crypto = symbols.some((s) => isCryptoPair(s) || isOandaSymbol(s));
     const footer = v_flex().flex_none().px(12).py(10).gap(8).border_t(1).border_color(t.border)
@@ -305,7 +306,7 @@ export default class Pulse extends View {
           ? "Yahoo Finance · Binance Spot · OANDA · Stocks: regular session, exchange delays vary · Crypto and FX: 24h change"
           : "Yahoo Finance · Regular-session quotes · Exchange delays vary"));
 
-    return root.child(header).child(field).child(list).when(Boolean(alertBlock), (el) => el.child(alertBlock)).child(footer);
+    return root.child(header).child(field).child(list).child(alertBlock).child(footer);
   }
 
   // The dialog a row opens: the day's chart, its range and the session.
