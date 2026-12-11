@@ -5,6 +5,8 @@
 export const YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/";
 export const BINANCE_TICKERS = "https://data-api.binance.vision/api/v3/ticker/24hr";
 export const BINANCE_KLINES = "https://data-api.binance.vision/api/v3/klines";
+// OANDA v20, live (fxTrade) account. Read-only candle GETs, authorised by $OANDA_TOKEN.
+export const OANDA_HOST = "https://api-fxtrade.oanda.com";
 // The one page the mod opens, on a click (`open`, the system's browser), tagged
 // with where the click came from.
 export const PULSE_URLS = {
@@ -28,12 +30,17 @@ export function isCryptoPair(symbol) {
   return /^[A-Z0-9]{1,20}\/[A-Z0-9]{1,20}$/.test(symbol);
 }
 
+/** An OANDA instrument is written OANDA:EUR_USD (any instrument OANDA lists: XAU_USD, SPX500_USD, ...). */
+export function isOandaSymbol(symbol) {
+  return /^OANDA:[A-Z0-9]{2,12}_[A-Z0-9]{2,12}$/.test(symbol);
+}
+
 /** Yahoo tickers or Binance pairs, never company names or URLs. Throws a message for people. */
 export function normalizeSymbol(input) {
   let symbol = String(input ?? "").trim().toUpperCase();
-  if (isCryptoPair(symbol)) return symbol;
+  if (isCryptoPair(symbol) || isOandaSymbol(symbol)) return symbol;
   if (!/^[A-Z0-9^][A-Z0-9.^=\-]{0,31}$/.test(symbol)) {
-    throw new QuoteError("Enter a ticker, such as AAPL, 0700.HK or ^GSPC, or a pair, such as BTC/USDT.");
+    throw new QuoteError("Enter a ticker, such as AAPL, 0700.HK or ^GSPC, a pair, such as BTC/USDT, or OANDA:EUR_USD.");
   }
   if (/^\d{6}\.SH$/.test(symbol)) symbol = symbol.replace(/\.SH$/, ".SS");
   const hk = /^(\d{1,5})\.HK$/.exec(symbol);
@@ -165,6 +172,46 @@ export function decodeKlines(response) {
   return cleanSeries(body.map((bar) => Array.isArray(bar) ? Number(bar[4]) : NaN));
 }
 
+/** Last 24 hours of one OANDA instrument, mid prices, 15-minute candles. */
+export function oandaUrl(symbol) {
+  const instrument = symbol.replace(/^OANDA:/, "");
+  return `${OANDA_HOST}/v3/instruments/${encodeURIComponent(instrument)}/candles?price=M&granularity=M15&count=96`;
+}
+
+/** `response` is `{ status, ok, text }`. Price is the latest mid close; change is against the window's first open. */
+export function decodeOanda(symbol, response, now) {
+  if (response.status === 401 || response.status === 403) throw new QuoteError("OANDA rejected OANDA_TOKEN.");
+  if (response.status === 400 || response.status === 404) throw new QuoteError("OANDA has no instrument with this name.", { invalidSymbol: true });
+  if (response.status === 429) throw new QuoteError("OANDA rate limited requests.");
+  if (!response.ok) throw new QuoteError(`OANDA returned HTTP ${response.status}.`);
+  let body;
+  try { body = JSON.parse(response.text); } catch { throw new QuoteError("OANDA returned an unreadable response."); }
+  const candles = (Array.isArray(body?.candles) ? body.candles : []).filter((c) => c?.mid && positive(Number(c.mid.c)));
+  if (!candles.length) throw new QuoteError("OANDA returned no prices for this instrument.");
+  const last = candles[candles.length - 1];
+  const price = Number(last.mid.c);
+  const open = Number(candles[0].mid.o);
+  const highs = candles.map((c) => Number(c.mid.h)).filter(positive);
+  const lows = candles.map((c) => Number(c.mid.l)).filter(positive);
+  const parsed = Date.parse(last.time);
+  return {
+    symbol,
+    name: `OANDA ${String(body.instrument ?? symbol.replace(/^OANDA:/, "")).replace("_", "/")}`,
+    price,
+    changePercent: positive(open) ? (price - open) / open * 100 : null,
+    currency: symbol.split("_")[1].slice(0, 6),
+    timestamp: Number.isFinite(parsed) ? parsed : now,
+    fetchedAt: now,
+    delaySeconds: 0,
+    series: cleanSeries(candles.map((c) => Number(c.mid.c))),
+    open: positive(open) ? open : null,
+    high: highs.length ? Math.max(...highs) : null,
+    low: lows.length ? Math.min(...lows) : null,
+    previousClose: positive(open) ? open : null,
+    periods: null,
+  };
+}
+
 /** Where a stock's market is now: "pre", "open", "post" or "closed"; a pair trades around the clock. */
 export function marketSession(quote, now) {
   if (!quote.periods) return "24h";
@@ -214,7 +261,7 @@ function significant(price) {
 }
 
 export function formatPrice(quote) {
-  const [whole, fraction] = (quote.price < 1 ? significant(quote.price) : quote.price.toFixed(2)).split(".");
+  const [whole, fraction] = (quote.price < 1 ? significant(quote.price) : isOandaSymbol(quote.symbol) ? quote.price.toFixed(quote.price >= 100 ? 3 : 5) : quote.price.toFixed(2)).split(".");
   const price = group(whole) + (fraction === undefined ? "" : "." + fraction);
   return quote.currency ? `${price} ${quote.currency}` : price;
 }

@@ -8,7 +8,7 @@ import { closeOverlay, exec, nextCommand, openOverlay, props, setShared, setting
 import { Watchlist, INTERVAL_MS } from "./watchlist.js";
 import {
   PULSE_URLS, SESSION_LABELS, chartGeometry, formatBandPrice, formatChange, formatPrice, formatStaleDate, formatTime,
-  isCryptoPair, marketSession,
+  OANDA_HOST, QuoteError, isCryptoPair, isOandaSymbol, marketSession,
 } from "./quotes.js";
 
 // The watchlist lives in Herdr's shared state (persisted), so every copy sees one list.
@@ -19,6 +19,28 @@ const BAND_HEIGHT = 72;
 const LOGO = "mods/pulse/icon.svg";
 // Pulse's blue: the bright one on dark themes, the text-safe one on light.
 const brand = () => (settings().dark === false ? "#1066C6" : "#6AB0FF");
+
+// $OANDA_TOKEN, read once from the environment Herdr runs in; a login shell is the fallback
+// for an app launched from the Dock. Never stored, never logged, sent only to OANDA_HOST.
+let oandaToken;
+async function readOandaToken() {
+  for (const [cmd, args] of [["printenv", ["OANDA_TOKEN"]], ["zsh", ["-lic", "printenv OANDA_TOKEN"]]]) {
+    try {
+      const out = (await exec(cmd, args, { timeout: 10_000 })).stdout?.trim();
+      if (out) return out;
+    } catch { /* try the next */ }
+  }
+  return "";
+}
+async function oandaFetch(url) {
+  oandaToken ??= readOandaToken();
+  const token = await oandaToken;
+  if (!token) {
+    oandaToken = undefined; // look again next round
+    throw new QuoteError("OANDA_TOKEN is not set in Herdr's environment.");
+  }
+  return fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${token}` } });
+}
 
 // The site, in the system's browser: the one program the mod runs, and only on a click.
 function openSite(place) {
@@ -38,7 +60,7 @@ export default class Pulse extends View {
     this.notice = "";
     this.error = "";
     this.inputFocused = false;
-    this.input = InputState.new({ placeholder: "Add a ticker: AAPL, 0700.HK, BTC/USDT" });
+    this.input = InputState.new({ placeholder: "Add: AAPL, BTC/USDT, OANDA:EUR_USD" });
     this.input.on("change", () => { this.typed = this.input.value(); });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
@@ -47,8 +69,8 @@ export default class Pulse extends View {
     this.watch = new Watchlist({
       load: () => shared(STORE),
       save: (preferences) => setShared(STORE, preferences),
-      // Read-only GETs to Yahoo Finance and Binance; see quotes.js for the two hosts.
-      fetch: (url) => fetch(url, { headers: HEADERS }),
+      // Read-only GETs to Yahoo Finance, Binance and OANDA; see quotes.js for the hosts.
+      fetch: (url) => (url.startsWith(OANDA_HOST) ? oandaFetch(url) : fetch(url, { headers: HEADERS })),
       now: () => Date.now(),
       sleep: () => Promise.resolve(),
       changed: () => {},
@@ -243,12 +265,12 @@ export default class Pulse extends View {
         .child("Your watchlist is empty. Add a ticker above.")))
       .children(rows);
 
-    const crypto = symbols.some(isCryptoPair);
+    const crypto = symbols.some((s) => isCryptoPair(s) || isOandaSymbol(s));
     const footer = v_flex().flex_none().px(12).py(10).gap(8).border_t(1).border_color(t.border)
       .child(this.promo(t, "pulse-site", true))
       .child(div().text_size(10.5).text_color(t.dim)
         .child(crypto
-          ? "Yahoo Finance · Binance Spot · Stocks: regular session, exchange delays vary · Crypto: 24h change"
+          ? "Yahoo Finance · Binance Spot · OANDA · Stocks: regular session, exchange delays vary · Crypto and FX: 24h change"
           : "Yahoo Finance · Regular-session quotes · Exchange delays vary"));
 
     return root.child(header).child(field).child(list).child(footer);
@@ -265,7 +287,7 @@ export default class Pulse extends View {
     const stale = formatStaleDate(q.timestamp, now);
     const asOf = [`As of ${stale ? `${stale} ` : ""}${formatTime(q.timestamp)}`,
       q.delaySeconds ? `Delay ${Math.ceil(q.delaySeconds / 60)}m` : "",
-      isCryptoPair(q.symbol) ? "Binance Spot · 24h" : "Yahoo Finance · regular session"].filter(Boolean).join(" · ");
+      isOandaSymbol(q.symbol) ? "OANDA mid · 24h" : isCryptoPair(q.symbol) ? "Binance Spot · 24h" : "Yahoo Finance · regular session"].filter(Boolean).join(" · ");
     const stat = (label, price) => v_flex().flex_1().gap(2)
       .child(div().text_size(10.5).text_color(t.dim).child(label))
       .child(div().font_semibold().child(value(price)));
@@ -286,7 +308,7 @@ export default class Pulse extends View {
       .child(q.series?.length > 1
         ? this.chart(q, color, t, { width: "full", height: 140, fill: true })
         : div().h(60).flex().items_center().justify_center().text_color(t.dim).child("No intraday line yet."))
-      .child(isCryptoPair(q.symbol)
+      .child(isCryptoPair(q.symbol) || isOandaSymbol(q.symbol)
         ? h_flex().gap(12).child(stat("24h open", q.open)).child(stat("24h high", q.high)).child(stat("24h low", q.low))
         : h_flex().gap(12).child(stat("Open", q.open)).child(stat("High", q.high)).child(stat("Low", q.low))
           .child(stat("Prev close", q.previousClose)))

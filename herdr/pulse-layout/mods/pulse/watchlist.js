@@ -2,7 +2,7 @@
 // so tests drive it under Node with a fake clock and network.
 import {
   BINANCE_BATCH, QuoteError, STARTER_SYMBOLS, binanceKlinesUrl, binanceUrl, decodeBinance, decodeKlines, decodeYahoo,
-  isCryptoPair, normalizeSymbol, yahooUrl,
+  isCryptoPair, isOandaSymbol, decodeOanda, normalizeSymbol, oandaUrl, yahooUrl,
 } from "./quotes.js";
 
 export const INTERVAL_MS = 60_000;
@@ -160,7 +160,21 @@ export class Watchlist {
       for (let i = 0; i < pairs.length && current(); i += BINANCE_BATCH) {
         await this.crypto(pairs.slice(i, i + BINANCE_BATCH), current);
       }
-      const tickers = symbols.filter((s) => !isCryptoPair(s));
+      const fx = symbols.filter(isOandaSymbol);
+      for (const symbol of fx) {
+        if (!current()) return;
+        try {
+          const quote = decodeOanda(symbol, await this.get(oandaUrl(symbol)), this.host.now());
+          if (!current()) return;
+          this.quotes[symbol] = quote;
+          delete this.errors[symbol];
+        } catch (error) {
+          if (!current()) return;
+          this.errors[symbol] = error instanceof QuoteError ? error.message : "Could not reach OANDA.";
+        }
+        this.host.changed();
+      }
+      const tickers = symbols.filter((s) => !isCryptoPair(s) && !isOandaSymbol(s));
       if (!tickers.length || !current()) return;
       if (this.host.now() < this.retryAt) {
         // Pairs keep their cadence through a Yahoo cooldown; stocks wait it out.
