@@ -8,7 +8,7 @@ import { closeOverlay, exec, nextCommand, openOverlay, props, setShared, setting
 import { Watchlist, INTERVAL_MS } from "./watchlist.js";
 import {
   PULSE_URLS, SESSION_LABELS, chartGeometry, formatBandPrice, formatChange, formatPrice, formatStaleDate, formatTime,
-  OANDA_HOST, QuoteError, isCryptoPair, isOandaSymbol, marketSession,
+  OANDA_HOST, OANDA_PRACTICE_HOST, QuoteError, isCryptoPair, isOandaSymbol, marketSession,
 } from "./quotes.js";
 
 // The watchlist lives in Herdr's shared state (persisted), so every copy sees one list.
@@ -23,6 +23,7 @@ const brand = () => (settings().dark === false ? "#1066C6" : "#6AB0FF");
 // $OANDA_TOKEN, read once from the environment Herdr runs in; a login shell is the fallback
 // for an app launched from the Dock. Never stored, never logged, sent only to OANDA_HOST.
 let oandaToken;
+let oandaPractice = false;
 async function readOandaToken() {
   for (const [cmd, args] of [["printenv", ["OANDA_TOKEN"]], ["zsh", ["-lic", "printenv OANDA_TOKEN"]]]) {
     try {
@@ -37,9 +38,19 @@ async function oandaFetch(url) {
   const token = await oandaToken;
   if (!token) {
     oandaToken = undefined; // look again next round
+    oandaPractice = false;
     throw new QuoteError("OANDA_TOKEN is not set in Herdr's environment.");
   }
-  return fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${token}` } });
+  const headers = { ...HEADERS, Authorization: `Bearer ${token}` };
+  // Live first; a live rejection means maybe a practice token, so try the practice host once and
+  // remember which one answered. Only OANDA hosts ever see the token.
+  const path = url.slice(OANDA_HOST.length);
+  if (oandaPractice) return fetch(OANDA_PRACTICE_HOST + path, { headers });
+  const live = await fetch(url, { headers });
+  if (live.status !== 401 && live.status !== 403) return live;
+  const practice = await fetch(OANDA_PRACTICE_HOST + path, { headers });
+  if (practice.ok) { oandaPractice = true; return practice; }
+  return live;
 }
 
 // The site, in the system's browser: the one program the mod runs, and only on a click.

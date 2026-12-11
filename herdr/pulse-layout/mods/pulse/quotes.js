@@ -7,6 +7,8 @@ export const BINANCE_TICKERS = "https://data-api.binance.vision/api/v3/ticker/24
 export const BINANCE_KLINES = "https://data-api.binance.vision/api/v3/klines";
 // OANDA v20, live (fxTrade) account. Read-only candle GETs, authorised by $OANDA_TOKEN.
 export const OANDA_HOST = "https://api-fxtrade.oanda.com";
+// Tried when the live host rejects the token (a practice-account token).
+export const OANDA_PRACTICE_HOST = "https://api-fxpractice.oanda.com";
 // The one page the mod opens, on a click (`open`, the system's browser), tagged
 // with where the click came from.
 export const PULSE_URLS = {
