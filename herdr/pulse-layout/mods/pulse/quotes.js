@@ -37,6 +37,42 @@ export function isOandaSymbol(symbol) {
   return /^OANDA:[A-Z0-9]{2,12}_[A-Z0-9]{2,12}$/.test(symbol);
 }
 
+export const MAX_ALERTS = 50;
+export const ALERT_KINDS = ["above", "below", "move"];
+
+/**
+ * `AAPL > 250`, `BTC/USDT < 40000` (price) or `AAPL ± 3%` (24h/day change, either way).
+ * Returns { symbol, kind, value }, null when the text has no alert operator (a plain ticker),
+ * and throws a message for people when it looks like an alert but is not one.
+ */
+export function parseAlert(input) {
+  const text = String(input ?? "").trim();
+  if (!/[<>±]|\+\/?-/.test(text)) return null;
+  const m = /^(.+?)\s*(>=?|<=?|±|\+\/?-)\s*([0-9][0-9,]*\.?[0-9]*)\s*(%?)$/.exec(text);
+  const hint = "Alerts look like AAPL > 250, BTC/USDT < 40000 or AAPL ± 3%.";
+  if (!m) throw new QuoteError(hint);
+  const move = m[2] === "±" || m[2].startsWith("+");
+  if (move !== (m[4] === "%")) throw new QuoteError(hint);
+  const value = Number(m[3].replace(/,/g, ""));
+  if (!positive(value)) throw new QuoteError("The alert level must be above zero.");
+  return { symbol: normalizeSymbol(m[1]), kind: move ? "move" : m[2][0] === ">" ? "above" : "below", value };
+}
+
+const trimmed = (n) => String(Number(n.toPrecision(10)));
+
+export function formatAlert(alert) {
+  if (alert.kind === "move") return `± ${trimmed(alert.value)}%`;
+  return `${alert.kind === "above" ? ">" : "<"} ${trimmed(alert.value)}`;
+}
+
+/** Whether `quote` meets the alert now. A move alert reads the quote's change either way. */
+export function alertTriggered(alert, quote) {
+  if (!quote) return false;
+  if (alert.kind === "above") return quote.price >= alert.value;
+  if (alert.kind === "below") return quote.price <= alert.value;
+  return typeof quote.changePercent === "number" && Math.abs(quote.changePercent) >= alert.value;
+}
+
 /** Yahoo tickers or Binance pairs, never company names or URLs. Throws a message for people. */
 export function normalizeSymbol(input) {
   let symbol = String(input ?? "").trim().toUpperCase();

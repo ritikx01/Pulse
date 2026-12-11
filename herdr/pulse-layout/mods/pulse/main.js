@@ -4,11 +4,11 @@
 // mod, given the quote in its props.
 import { View, div, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { closeOverlay, exec, nextCommand, openOverlay, props, setShared, settings, shared, theme } from "herdr";
+import { closeOverlay, exec, nextCommand, notify, openOverlay, props, setShared, settings, shared, theme } from "herdr";
 import { Watchlist, INTERVAL_MS } from "./watchlist.js";
 import {
   PULSE_URLS, SESSION_LABELS, chartGeometry, formatBandPrice, formatChange, formatPrice, formatStaleDate, formatTime,
-  OANDA_HOST, OANDA_PRACTICE_HOST, QuoteError, isCryptoPair, isOandaSymbol, marketSession,
+  OANDA_HOST, OANDA_PRACTICE_HOST, QuoteError, formatAlert, isCryptoPair, isOandaSymbol, marketSession,
 } from "./quotes.js";
 
 // The watchlist lives in Herdr's shared state (persisted), so every copy sees one list.
@@ -71,7 +71,7 @@ export default class Pulse extends View {
     this.notice = "";
     this.error = "";
     this.inputFocused = false;
-    this.input = InputState.new({ placeholder: "Add: AAPL, BTC/USDT, OANDA:EUR_USD" });
+    this.input = InputState.new({ placeholder: "Add: AAPL, OANDA:EUR_USD, AAPL > 250, AAPL ± 3%" });
     this.input.on("change", () => { this.typed = this.input.value(); });
     this.input.on("submit", (_e, cx) => this.add(cx));
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
@@ -85,6 +85,12 @@ export default class Pulse extends View {
       now: () => Date.now(),
       sleep: () => Promise.resolve(),
       changed: () => {},
+      // A toast per triggered alert (the shipped `toast` mod, or the layout's own).
+      notify: (alert, quote) => notify({
+        title: `${alert.symbol} ${formatAlert(alert)}`,
+        body: `Now ${formatPrice(quote)} (${formatChange(quote.changePercent)})`,
+        level: "warning",
+      }),
     });
     // The loop owns its own cx for its whole life: sleeping and redrawing go through it.
     cx.spawn(async (cx) => {
@@ -276,6 +282,21 @@ export default class Pulse extends View {
         .child("Your watchlist is empty. Add a ticker above.")))
       .children(rows);
 
+    const alerts = w.preferences.alerts;
+    const alertBlock = alerts.length ? v_flex().flex_none().px(12).py(8).gap(4).border_t(1).border_color(t.border)
+      .child(div().text_size(10.5).text_color(t.dim).child(`Alerts · ${alerts.length}`))
+      .children(alerts.map((a) => h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5)
+          .text_color(a.fired === null ? t.foreground : t.dim).child(`${a.symbol} ${formatAlert(a)}`))
+        .child(a.fired === null
+          ? div().flex_none().text_size(11).text_color(t.dim).child("armed")
+          : div().id(`pulse-rearm-${a.id}`).flex_none().text_size(11).text_color(brand()).cursor_pointer()
+            .on_click((_e, cx) => this.act(cx, () => this.watch.rearmAlert(a.id)))
+            .child(`fired ${formatTime(a.fired)} · re-arm`))
+        .child(div().id(`pulse-alert-remove-${a.id}`).flex_none().w(14).text_right().text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.act(cx, () => this.watch.removeAlert(a.id)))
+          .child("×")))) : null;
+
     const crypto = symbols.some((s) => isCryptoPair(s) || isOandaSymbol(s));
     const footer = v_flex().flex_none().px(12).py(10).gap(8).border_t(1).border_color(t.border)
       .child(this.promo(t, "pulse-site", true))
@@ -284,7 +305,7 @@ export default class Pulse extends View {
           ? "Yahoo Finance · Binance Spot · OANDA · Stocks: regular session, exchange delays vary · Crypto and FX: 24h change"
           : "Yahoo Finance · Regular-session quotes · Exchange delays vary"));
 
-    return root.child(header).child(field).child(list).child(footer);
+    return root.child(header).child(field).child(list).when(Boolean(alertBlock), (el) => el.child(alertBlock)).child(footer);
   }
 
   // The dialog a row opens: the day's chart, its range and the session.

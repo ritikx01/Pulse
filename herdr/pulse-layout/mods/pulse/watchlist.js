@@ -1,7 +1,7 @@
 // The watchlist and its refresh loop. Herdr's APIs come in through `host`,
 // so tests drive it under Node with a fake clock and network.
 import {
-  BINANCE_BATCH, QuoteError, STARTER_SYMBOLS, binanceKlinesUrl, binanceUrl, decodeBinance, decodeKlines, decodeYahoo,
+  ALERT_KINDS, BINANCE_BATCH, MAX_ALERTS, QuoteError, alertTriggered, formatAlert, parseAlert, STARTER_SYMBOLS, binanceKlinesUrl, binanceUrl, decodeBinance, decodeKlines, decodeYahoo,
   isCryptoPair, isOandaSymbol, decodeOanda, normalizeSymbol, oandaUrl, yahooUrl,
 } from "./quotes.js";
 
@@ -11,7 +11,7 @@ export const YAHOO_SPACING_MS = 1_000;
 
 export function readPreferences(value) {
   // Nothing saved yet: a starter list, until the first edit saves the person's own.
-  if (value === undefined || value === null) return { version: 1, symbols: [...STARTER_SYMBOLS], paused: false };
+  if (value === undefined || value === null) return { version: 1, symbols: [...STARTER_SYMBOLS], paused: false, alerts: [] };
   const saved = typeof value === "object" ? value : null;
   const symbols = [];
   if (saved?.version === 1 && Array.isArray(saved.symbols)) {
@@ -23,7 +23,17 @@ export function readPreferences(value) {
       } catch { /* Skip one bad entry, not the whole list. */ }
     }
   }
-  return { version: 1, symbols, paused: saved?.version === 1 && saved.paused === true };
+  const alerts = [];
+  if (saved?.version === 1 && Array.isArray(saved.alerts)) {
+    for (const a of saved.alerts) {
+      if (!a || typeof a.id !== "string" || !ALERT_KINDS.includes(a.kind) || !(Number(a.value) > 0)) continue;
+      try {
+        alerts.push({ id: a.id, symbol: normalizeSymbol(a.symbol), kind: a.kind, value: Number(a.value),
+          fired: typeof a.fired === "number" ? a.fired : null });
+      } catch { /* skip one bad alert */ }
+    }
+  }
+  return { version: 1, symbols, paused: saved?.version === 1 && saved.paused === true, alerts: alerts.slice(0, MAX_ALERTS) };
 }
 
 /**
@@ -66,6 +76,8 @@ export class Watchlist {
   }
 
   add(input) {
+    const alert = parseAlert(input);
+    if (alert) return this.addAlert(alert);
     const symbol = normalizeSymbol(input);
     return this.edit((p) => {
       if (p.symbols.includes(symbol)) return `${symbol} is already on your watchlist.`;
@@ -74,10 +86,56 @@ export class Watchlist {
     });
   }
 
+  /** Sets (or re-arms) an alert; its ticker joins the watchlist so there is a quote to compare. */
+  addAlert({ symbol, kind, value }) {
+    return this.edit((p) => {
+      const label = `${symbol} ${formatAlert({ kind, value })}`;
+      const same = p.alerts.find((a) => a.symbol === symbol && a.kind === kind && a.value === value);
+      if (same) { same.fired = null; return `Alert re-armed: ${label}.`; }
+      if (p.alerts.length >= MAX_ALERTS) throw new QuoteError(`At most ${MAX_ALERTS} alerts.`);
+      if (!p.symbols.includes(symbol)) p.symbols.push(symbol);
+      p.alerts.push({ id: `${this.host.now().toString(36)}${(this.alertCount = (this.alertCount ?? 0) + 1).toString(36)}`,
+        symbol, kind, value, fired: null });
+      return `Alert set: ${label}.`;
+    });
+  }
+
+  removeAlert(id) {
+    return this.edit((p) => {
+      p.alerts = p.alerts.filter((a) => a.id !== id);
+      return "Alert removed.";
+    });
+  }
+
+  rearmAlert(id) {
+    return this.edit((p) => {
+      const alert = p.alerts.find((a) => a.id === id);
+      if (alert) alert.fired = null;
+      return "Alert re-armed.";
+    });
+  }
+
+  /** After a round: notify once for each armed alert whose fresh quote meets it, then mark it fired. */
+  checkAlerts() {
+    const hits = this.preferences.alerts.filter((a) => a.fired === null && !this.errors[a.symbol]
+      && alertTriggered(a, this.quotes[a.symbol]));
+    if (!hits.length) return;
+    for (const alert of hits) {
+      try { this.host.notify?.(alert, this.quotes[alert.symbol]); } catch { /* a toast failing must not stop the loop */ }
+    }
+    // Saved without a revision bump: this is bookkeeping, not an edit that should restart the round.
+    const saved = readPreferences(this.host.load());
+    const now = this.host.now();
+    for (const alert of saved.alerts) if (hits.some((h) => h.id === alert.id)) alert.fired = now;
+    this.host.save(saved);
+    this.adopt(saved);
+  }
+
   remove(symbol) {
     return this.edit((p) => {
       if (!p.symbols.includes(symbol)) return `${symbol} is not on your watchlist.`;
       p.symbols = p.symbols.filter((s) => s !== symbol);
+      p.alerts = p.alerts.filter((a) => a.symbol !== symbol);
       return `Removed ${symbol}.`;
     });
   }
@@ -135,7 +193,10 @@ export class Watchlist {
       // Another copy may have edited the shared list.
       this.adopt(readPreferences(this.host.load()));
       const due = manual || (!this.preferences.paused && this.preferences.symbols.length > 0);
-      if (due) await this.round(manual);
+      if (due) {
+        await this.round(manual);
+        if (!this.stopped) this.checkAlerts();
+      }
       if (this.stopped) return;
       this.host.changed();
       if (this.manual || this.dirty) continue;
