@@ -38,6 +38,9 @@ export function isOandaSymbol(symbol) {
 /** Yahoo tickers or Binance pairs, never company names or URLs. Throws a message for people. */
 export function normalizeSymbol(input) {
   let symbol = String(input ?? "").trim().toUpperCase();
+  // OANDA:XAUUSD and OANDA:XAU/USD mean OANDA:XAU_USD.
+  const fx = /^OANDA:([A-Z]{3})[\/_]?([A-Z]{3})$/.exec(symbol);
+  if (fx) symbol = `OANDA:${fx[1]}_${fx[2]}`;
   if (isCryptoPair(symbol) || isOandaSymbol(symbol)) return symbol;
   if (!/^[A-Z0-9^][A-Z0-9.^=\-]{0,31}$/.test(symbol)) {
     throw new QuoteError("Enter a ticker, such as AAPL, 0700.HK or ^GSPC, a pair, such as BTC/USDT, or OANDA:EUR_USD.");
